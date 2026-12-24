@@ -352,7 +352,7 @@
         <div class="faq-question" onclick="this.parentElement.classList.toggle('open')">
           <span>Berapa lama hasil foto didapatkan?</span><span class="faq-icon">+</span>
         </div>
-        <div class="faq-answer"><p>Foto RAW maksimal H+1 setelah photoshoot. Foto editan maksimal H+10 setelah pemilihan foto.</p></div>
+        <div class="faq-answer"><p>Foto RAW maksimal H+1 setelah photoshoot. Foto editan maksimal H+10 (tidak terhitung weekend) setelah pemilihan foto.</p></div>
       </div>
       <div class="faq-item">
         <div class="faq-question" onclick="this.parentElement.classList.toggle('open')">
@@ -491,6 +491,7 @@
         <div class="item"><div class="label">⏰ Jam</div><div class="value" id="invJam"></div></div>
         <div class="item"><div class="label">📍 Kota</div><div class="value" id="invKota"></div></div>
         <div class="item"><div class="label">📦 Paket</div><div class="value" id="invPaket"></div></div>
+        <div class="item" style="grid-column:1/3;"><div class="label">⏱️ Durasi</div><div class="value" id="invDurasi"></div></div>
         <div class="item" style="grid-column:1/3;"><div class="label">📝 Nama</div><div class="value" id="invNama"></div></div>
         <div class="item" style="grid-column:1/3;"><div class="label">🏛️ Kampus</div><div class="value" id="invKampus"></div></div>
         <div class="item" style="grid-column:1/3;"><div class="label">📍 Lokasi</div><div class="value" id="invLokasi"></div></div>
@@ -510,15 +511,23 @@
 </div>
 
 <script src="config.js"></script>
-<!-- Script Supabase Client DIHAPUS karena frontend sekarang hanya berkomunikasi dengan backend Node.js -->
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 
 <script>
 (function () {
   'use strict';
 
-  // URL Backend Node.js (pastikan sesuai dengan alamat server backend Anda)
-  var API_URL = window.LAVELLE_CONFIG.API_URL || 'http://localhost:3000/api';
-  var supabaseReady = true; // Selalu siap karena kita pakai API sendiri
+  var supabase = null;
+  var supabaseReady = false;
+  try {
+    supabase = window.supabase.createClient(
+      window.LAVELLE_CONFIG.SUPABASE_URL,
+      window.LAVELLE_CONFIG.SUPABASE_KEY
+    );
+    supabaseReady = true;
+  } catch (err) {
+    console.error('❌ Supabase gagal:', err);
+  }
 
   // ============================================================
   // NOMOR WA ADMIN
@@ -531,22 +540,27 @@
   function loadAdminWa() {
     if (adminWaLoaded) return Promise.resolve(ADMIN_WA_PER_KOTA);
     if (adminWaPromise) return adminWaPromise;
+    if (!supabaseReady) return Promise.resolve({});
 
-    adminWaPromise = fetch(API_URL + '/admin-wa')
-      .then(function(res){ return res.json(); })
-      .then(function (data) {
-        var result = {};
-        (data || []).forEach(function (row) {
-          result[row.kota] = row.wa_number;
+    adminWaPromise = supabase
+      .from('admin_wa')
+      .select('kota, wa_number')
+      .then(function (res) {
+        if (res.error) {
+          console.error('❌ Gagal load admin_wa');
+          return {};
+        }
+        var data = {};
+        (res.data || []).forEach(function (row) {
+          data[row.kota] = row.wa_number;
         });
-        ADMIN_WA_PER_KOTA = result;
-        ADMIN_WA_DEFAULT = result['Jogja'] || Object.values(result)[0] || '';
+        ADMIN_WA_PER_KOTA = data;
+        ADMIN_WA_DEFAULT = data['Jogja'] || Object.keys(data).map(function(k){ return data[k]; })[0] || '';
         adminWaLoaded = true;
-        console.log('✅ Nomor WA admin dimuat:', result);
-        return result;
+        return data;
       })
-      .catch(function (err) {
-        console.error('❌ Error load admin_wa:', err);
+      .catch(function () {
+        console.error('❌ Error load admin_wa');
         return {};
       });
 
@@ -560,7 +574,29 @@
     { kota:"Solo", kode:"SLO" },
     { kota:"Surabaya", kode:"SBY" }
   ];
-  var BLOCKED_MONTHS = ["2026-09","2026-10"];
+
+  // ============================================================
+  // BULAN TERKUNCI (diatur admin lewat tabel blocked_months)
+  // ============================================================
+  var BLOCKED_MONTHS = [];   // ["2026-11", ...]
+  function loadBlockedMonths(){
+    if(!supabaseReady) return Promise.resolve(BLOCKED_MONTHS);
+    return supabase.from('blocked_months').select('bulan')
+      .then(function(res){
+        if(res.error){
+          console.error('❌ Gagal load blocked_months:', res.error.message);
+          return BLOCKED_MONTHS;
+        }
+        BLOCKED_MONTHS = (res.data || []).map(function(r){ return r.bulan; });
+        return BLOCKED_MONTHS;
+      })
+      .catch(function(err){ console.error('❌ Error blocked_months:', err); return BLOCKED_MONTHS; });
+  }
+  function bulanTerkunci(yyyymm){
+    return BLOCKED_MONTHS.indexOf(yyyymm) !== -1;
+  }
+  loadBlockedMonths();
+
   var MAKS_BULAN_KE_DEPAN = 6;
   var NAMA_BULAN = ["Januari","Februari","Maret","April","Mei","Juni","Juli","Agustus","September","Oktober","November","Desember"];
   var NAMA_HARI = ["Min","Sen","Sel","Rab","Kam","Jum","Sab"];
@@ -569,7 +605,10 @@
   var state = {
     kotaAktif:null, bulanAktif:new Date(), tanggalTerpilih:null,
     slotTerpilih:null, paketList:[], addonList:[], allData:null, isLoading:false,
-    addonQty: {}, addonTerpilih: [], durasiTotal: 60
+    addonQty: {},
+    addonTerpilih: [],
+    durasiTotal: 60,
+    durasiDasar: 60
   };
 
   var kotaMenunggu = null;
@@ -578,25 +617,34 @@
     if (!tanggal) return '-';
     var str = String(tanggal).trim();
     var m = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
-    if (m) return m[3] + '-' + m[2] + '-' + m[1];
+    if (m) {
+      return m[3] + '-' + m[2] + '-' + m[1];
+    }
     var d = new Date(str);
     if (isNaN(d.getTime())) return str;
-    return String(d.getDate()).padStart(2,'0') + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + d.getFullYear();
+    return String(d.getDate()).padStart(2,'0') + '-' +
+           String(d.getMonth()+1).padStart(2,'0') + '-' +
+           d.getFullYear();
   }
 
-  function formatRupiah(angka) { return 'Rp ' + Number(angka || 0).toLocaleString('id-ID'); }
-  function isCacheValid(ts){ return new Date().toDateString() === new Date(ts).toDateString(); }
-  function formatDate(d){ return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); }
+  function formatRupiah(angka) {
+    return 'Rp ' + Number(angka || 0).toLocaleString('id-ID');
+  }
+
+  function isCacheValid(ts){ return Date.now() - ts < 20000; } // 20 detik
+  function formatDate(d){
+    return d.getFullYear() + '-' +
+      String(d.getMonth()+1).padStart(2,'0') + '-' +
+      String(d.getDate()).padStart(2,'0');
+  }
   function showLoading(t){ document.getElementById('loadingText').innerText = t||'Memproses...'; document.getElementById('loadingOverlay').classList.add('active'); }
   function hideLoading(){ document.getElementById('loadingOverlay').classList.remove('active'); }
-  
   function showToast(msg,dur){
     dur=dur||3000;
     var e=document.querySelector('.toast'); if(e)e.remove();
     var t=document.createElement('div'); t.className='toast'; t.innerText=msg;
     document.body.appendChild(t); setTimeout(function(){t.remove();},dur);
   }
-  
   function trackEvent(n,p){ if(typeof gtag==='function') gtag('event',n,p||{}); }
 
   // ============================================================
@@ -607,12 +655,20 @@
       state.addonList = CACHE.addon[kota];
       return Promise.resolve(CACHE.addon[kota]);
     }
-    return fetch(API_URL + '/addon?kota=' + encodeURIComponent(kota))
-      .then(function(res){ return res.json(); })
-      .then(function(data){
-        CACHE.addon[kota] = data || [];
-        state.addonList = data || [];
-        return data || [];
+    return supabase
+      .from('addon')
+      .select('*')
+      .eq('kota', kota)
+      .eq('aktif', true)
+      .order('urutan')
+      .then(function(res){
+        if (res.error) {
+          console.error('❌ Gagal load addon:', res.error);
+          return [];
+        }
+        CACHE.addon[kota] = res.data || [];
+        state.addonList = res.data || [];
+        return res.data || [];
       })
       .catch(function(err){
         console.error('❌ Error load addon:', err);
@@ -639,7 +695,9 @@
       var qty = state.addonQty[a.kode] || 0;
       var isSelected = qty > 0;
       var maxQty = a.max_qty || 3;
-      var desc = a.deskripsi || (a.durasi_tambahan_menit > 0 ? 'Tambah durasi sesi ' + a.durasi_tambahan_menit + ' menit' : 'Tambah foto editan');
+      var desc = a.deskripsi || (a.durasi_tambahan_menit > 0 
+        ? 'Tambah durasi sesi ' + a.durasi_tambahan_menit + ' menit'
+        : 'Tambah foto editan');
       
       return '<div class="addon-item ' + (isSelected ? 'selected' : '') + '" data-kode="'+a.kode+'">' +
         '<div class="addon-info">' +
@@ -669,8 +727,10 @@
 
     if (newQty < 0) newQty = 0;
     if (newQty > maxQty) newQty = maxQty;
+
     if (newQty === currentQty) return;
 
+    // Kalau nambah qty add-on durasi, cek dulu
     if (delta > 0 && addon.durasi_tambahan_menit > 0) {
       var totalTambahanBaru = 0;
       state.addonList.forEach(function(a){
@@ -697,8 +757,12 @@
 
   function applyAddonQty(kode, newQty) {
     state.addonQty[kode] = newQty;
-    if (newQty === 0) delete state.addonQty[kode];
-    state.addonTerpilih = Object.keys(state.addonQty).filter(function(k){ return state.addonQty[k] > 0; });
+    if (newQty === 0) {
+      delete state.addonQty[kode];
+    }
+    state.addonTerpilih = Object.keys(state.addonQty).filter(function(k){
+      return state.addonQty[k] > 0;
+    });
     renderAddon();
     hitungDurasiTotal();
     updateHargaPreview();
@@ -709,39 +773,44 @@
   // ============================================================
   function cekAddonDurasiTotal(totalTambahanMenit, callback) {
     if (!state.slotTerpilih || !state.tanggalTerpilih || !state.kotaAktif) {
-      callback(false, 'Slot belum dipilih'); return;
-    }
-    if (totalTambahanMenit === 0) {
-      callback(true); return;
+      callback(false, 'Slot belum dipilih');
+      return;
     }
 
-    fetch(API_URL + '/cek-slot-addon', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        p_kota: state.kotaAktif,
-        p_tanggal: state.tanggalTerpilih,
-        p_jam_mulai: state.slotTerpilih.jam_mulai,
-        p_jam_selesai_slot: state.slotTerpilih.jam_selesai,
-        p_durasi_tambahan_menit: totalTambahanMenit
-      })
-    })
-    .then(function(res){ return res.json(); })
-    .then(function(data){
+    if (totalTambahanMenit === 0) {
+      callback(true);
+      return;
+    }
+
+    supabase.rpc('cek_slot_addon', {
+      p_kota: state.kotaAktif,
+      p_tanggal: state.tanggalTerpilih,
+      p_jam_mulai: state.slotTerpilih.jam_mulai,
+      p_jam_selesai_slot: state.slotTerpilih.jam_selesai,
+      p_durasi_tambahan_menit: totalTambahanMenit
+    }).then(function(res){
+      if (res.error) {
+        console.error('Error cek addon:', res.error);
+        callback(false, 'Gagal cek ketersediaan add-on');
+        return;
+      }
+      var data = res.data;
       if (data && data.tersedia) {
         callback(true);
       } else {
         callback(false, (data && data.alasan) || 'Slot berikutnya sudah terisi');
       }
-    })
-    .catch(function(err){
+    }).catch(function(err){
       console.error('Error cek addon:', err);
       callback(false, 'Gagal cek ketersediaan add-on');
     });
   }
 
+  // ============================================================
+  // HITUNG DURASI TOTAL (multi)
+  // ============================================================
   function hitungDurasiTotal() {
-    var total = 60;
+    var total = state.durasiDasar || 60;
     state.addonList.forEach(function(a){
       if (a.durasi_tambahan_menit > 0) {
         var qty = state.addonQty[a.kode] || 0;
@@ -752,6 +821,9 @@
     return total;
   }
 
+  // ============================================================
+  // UPDATE PREVIEW HARGA
+  // ============================================================
   function updateHargaPreview() {
     var preview = document.getElementById('hargaPreview');
     if (!preview) return;
@@ -799,14 +871,23 @@
       var durasi = hitungDurasiTotal();
       var jamMulai = state.slotTerpilih ? state.slotTerpilih.jam_mulai : '-';
       var jamSelesai = hitungJamSelesai(jamMulai, durasi);
-      elDurasi.innerText = '⏱️ Durasi sesi: ' + durasi + ' menit (' + jamMulai + ' - ' + jamSelesai + ')';
+      var tambahanMenit = durasi - (state.durasiDasar || 0);
+      elDurasi.innerText = '⏱️ Durasi sesi: ' + durasi + ' menit (' + jamMulai + ' - ' + jamSelesai + ')' +
+        (tambahanMenit > 0 ? ' · termasuk tambahan ' + tambahanMenit + ' menit' : '');
       elDurasi.style.display = 'block';
     }
+    updateInfoSlot();
 
     preview.classList.add('updating');
     setTimeout(function () { preview.classList.remove('updating'); }, 400);
 
-    window.__hargaPreview = { paket: namaPaket, harga_paket: hargaPaket, total_addon: totalAddon, total: total, durasi_total_menit: hitungDurasiTotal() };
+    window.__hargaPreview = {
+      paket: namaPaket,
+      harga_paket: hargaPaket,
+      total_addon: totalAddon,
+      total: total,
+      durasi_total_menit: hitungDurasiTotal()
+    };
   }
 
   function hitungJamSelesai(jamMulai, durasiMenit) {
@@ -820,6 +901,41 @@
     return String(hBaru).padStart(2, '0') + ':' + String(mBaru).padStart(2, '0');
   }
 
+  function menitAntara(a, b) {
+    var pa = String(a || '').split(':'), pb = String(b || '').split(':');
+    var d = (parseInt(pb[0], 10) * 60 + parseInt(pb[1], 10)) - (parseInt(pa[0], 10) * 60 + parseInt(pa[1], 10));
+    return d > 0 ? d : 0;
+  }
+
+  // Header form: jam selesai mengikuti akumulasi durasi tambahan
+  function updateInfoSlot() {
+    var slot = state.slotTerpilih;
+    var el = document.getElementById('infoSlot');
+    if (!slot || !el) return;
+    var durasi = hitungDurasiTotal();
+    var jamSelesai = hitungJamSelesai(slot.jam_mulai, durasi);
+    var tambahan = durasi - (state.durasiDasar || 0);
+    el.innerHTML =
+      '📍 <strong>'+state.kotaAktif+'</strong> &middot; 📅 '+formatTanggalDDMMYYYY(state.tanggalTerpilih)+
+      ' &middot; ⏰ '+slot.jam_mulai+' - '+jamSelesai+(tambahan > 0 ? ' (+'+tambahan+' menit)' : '');
+  }
+
+  // Teks durasi untuk invoice & WhatsApp
+  function teksDurasi(data) {
+    var total = Number(data.durasi_total_menit) || 0;
+    if (!total) return '-';
+    var tambahan = Number(data.durasi_tambahan_menit);
+    if (isNaN(tambahan)) {
+      tambahan = (data.addon_list || []).reduce(function (sum, a) {
+        return sum + (Number(a.total_durasi_tambahan) || 0);
+      }, 0);
+    }
+    var t = total + ' menit';
+    if (tambahan > 0) t += ' (sesi ' + (total - tambahan) + ' + tambahan ' + tambahan + ' menit)';
+    return t;
+  }
+
+  // ---------- RENDER REGION ----------
   function renderRegions(){
     var grid = document.getElementById('regionGrid');
     if(!grid) return;
@@ -849,7 +965,9 @@
       if(faq){
         faq.scrollIntoView({ behavior:'smooth', block:'start' });
         var firstFaq = document.querySelector('.faq-item');
-        if(firstFaq && !firstFaq.classList.contains('open')) firstFaq.classList.add('open');
+        if(firstFaq && !firstFaq.classList.contains('open')){
+          firstFaq.classList.add('open');
+        }
       }
     }, 200);
     kotaMenunggu = null;
@@ -869,6 +987,7 @@
 
   function pilihKotaLanjut(kota){
     state.isLoading = true;
+
     loadAdminWa();
     loadAddon(kota);
 
@@ -893,19 +1012,20 @@
     var m = state.bulanAktif.getMonth();
     document.getElementById('bulanLabel').innerText = NAMA_BULAN[m] + ' ' + y;
 
-    // Ambil data pricelist & media dari Backend
-    var pPricelist = fetch(API_URL + '/pricelist?kota=' + encodeURIComponent(kota))
-      .then(function(res){ return res.json(); })
-      .then(function(data){ 
-        state.paketList = data.paket || []; 
-        tampilkanPricelist(data.media || []);
-        return data;
-      })
-      .catch(function(){ return {paket:[], media:[]}; });
+    var pPricelist = supabase.from('pricelist').select('*').eq('kota',kota)
+      .then(function(r){ return r.error ? [] : r.data; }).catch(function(){ return []; });
+    var pPricelistMedia = supabase.from('pricelist_media').select('*').eq('kota',kota).order('urutan')
+      .then(function(r){ return r.error ? [] : r.data; }).catch(function(){ return []; });
 
-    var pKalender = fetchKalenderBulanKota(kota,y,m);
+    // Muat ulang daftar bulan terkunci setiap pilih wilayah, supaya perubahan admin langsung berlaku
+    var pKalender = loadBlockedMonths().then(function(){
+      return fetchKalenderBulanKota(kota,y,m);
+    });
 
-    Promise.all([pPricelist,pKalender])
+    pPricelist.then(function(d){ state.paketList = Array.isArray(d)?d:[]; });
+    pPricelistMedia.then(function(d){ tampilkanPricelist(Array.isArray(d)?d:[]); });
+
+    Promise.all([pPricelist,pPricelistMedia,pKalender])
       .then(function(){ renderKalender(y,m); })
       .catch(function(err){ console.error(err); showToast('❌ Gagal muat data.',4000); })
       .finally(function(){
@@ -919,7 +1039,7 @@
   function fetchKalenderBulanKota(kota,y,m){
     var bulanStr = y + '-' + String(m+1).padStart(2,'0');
     if(!supabaseReady) return Promise.resolve({});
-    if(BLOCKED_MONTHS.indexOf(bulanStr)!==-1) return Promise.resolve({});
+    if(bulanTerkunci(bulanStr)) return Promise.resolve({});
 
     var totalHari = new Date(y,m+1,0).getDate();
     var key = kota+'|'+bulanStr;
@@ -928,27 +1048,18 @@
       Object.assign(state.allData.kalender, cached.data);
       return Promise.resolve(cached.data);
     }
-
-    return fetch(API_URL + '/kalender?kota=' + encodeURIComponent(kota) + '&bulan_mulai=' + bulanStr + '&jumlah_hari=' + totalHari)
-      .then(function(res){ return res.json(); })
-      .then(function(resData){
-        var hasil = {};
-        var bookedDates = {};
-        (resData.data || []).forEach(function(row){ bookedDates[row.tanggal] = true; });
-
-        // Logika ketersediaan: Anggap tersedia jika tidak ada booking yang menutup full 1 hari.
-        // (Sesuaikan jika 1 hari bisa lebih dari 1 slot).
-        for(var i=1; i<=totalHari; i++){
-          var tgl = bulanStr + '-' + String(i).padStart(2, '0');
-          // Asumsi: Jika ada minimal 1 booking, tanggal tetap tersedia (bisa pilih jam lain). 
-          // Tersedia = true, nanti dicek di get_slots.
-          hasil[tgl] = { tersedia: true, jumlah_slot: 1 };
-        }
-        
-        CACHE.kalenderBulan[key] = { data:hasil, timestamp:Date.now() };
-        Object.assign(state.allData.kalender, hasil);
-        return hasil;
-      }).catch(function(err){ console.error(err); return {}; });
+    return supabase.rpc('get_kalender_bulk',{
+      p_kota:kota, p_tanggal_mulai:bulanStr+'-01', p_jumlah_hari:totalHari
+    }).then(function(res){
+      if(res.error){ showToast('❌ '+res.error.message,3000); return {}; }
+      var hasil = {};
+      (res.data||[]).forEach(function(row){
+        hasil[row.tanggal] = { tersedia:row.tersedia, jumlah_slot:row.jumlah_slot };
+      });
+      CACHE.kalenderBulan[key] = { data:hasil, timestamp:Date.now() };
+      Object.assign(state.allData.kalender, hasil);
+      return hasil;
+    }).catch(function(err){ console.error(err); return {}; });
   }
 
   function tampilkanSkeleton(){
@@ -963,7 +1074,7 @@
     grid.innerHTML = html;
     document.getElementById('slotArea').innerHTML = '';
     var yyyymm = y+'-'+String(m+1).padStart(2,'0');
-    document.getElementById('calFullyBooked').classList.toggle('show', BLOCKED_MONTHS.indexOf(yyyymm)!==-1);
+    document.getElementById('calFullyBooked').classList.toggle('show', bulanTerkunci(yyyymm));
   }
 
   function updateTombolNavigasiBulan(){
@@ -1005,7 +1116,7 @@
     var today = new Date(); today.setHours(0,0,0,0);
     var kalenderData = (state.allData && state.allData.kalender) || {};
     var yyyymm = y+'-'+String(m+1).padStart(2,'0');
-    var bulanDitutup = BLOCKED_MONTHS.indexOf(yyyymm)!==-1;
+    var bulanDitutup = bulanTerkunci(yyyymm);
 
     for(var d=1;d<=totalHari;d++){
       var tglObj = new Date(y,m,d); tglObj.setHours(0,0,0,0);
@@ -1022,7 +1133,8 @@
       else if(tersedia){ kelas += ' available'; if(isSelected) kelas += ' selected'; }
       else kelas += ' full';
 
-      var klik = (!bulanDitutup && !sudahLewat && tersedia) ? 'onclick="pilihTanggal(\''+tglStr+'\')"' : '';
+      var klik = (!bulanDitutup && !sudahLewat && tersedia)
+        ? 'onclick="pilihTanggal(\''+tglStr+'\')"' : '';
       html += '<div class="'+kelas+'" '+klik+' data-tanggal="'+tglStr+'">'+d+'</div>';
     }
     grid.innerHTML = html;
@@ -1080,12 +1192,11 @@
     if(cached && isCacheValid(cached.timestamp)){ renderSlots(cached.data,area); return; }
 
     area.innerHTML = '<div class="slot-empty"><span class="loading-spinner"></span> Memuat jam...</div>';
-    
-    fetch(API_URL + '/slots?kota=' + encodeURIComponent(state.kotaAktif) + '&tanggal=' + tanggal)
-      .then(function(res){ return res.json(); })
-      .then(function(data){
-        CACHE.slot[key] = { data:data, timestamp:Date.now() };
-        renderSlots(data||[], area);
+    supabase.rpc('get_slot_tersedia',{ p_kota:state.kotaAktif, p_tanggal:tanggal })
+      .then(function(res){
+        if(res.error) throw res.error;
+        CACHE.slot[key] = { data:res.data, timestamp:Date.now() };
+        renderSlots(res.data||[], area);
       }).catch(function(err){
         area.innerHTML = '<div class="slot-empty">❌ Gagal muat jam.</div>';
         console.error(err);
@@ -1106,10 +1217,9 @@
     state.slotTerpilih = slot;
     state.addonQty = {};
     state.addonTerpilih = [];
-    state.durasiTotal = 60;
-
-    document.getElementById('infoSlot').innerHTML =
-      '📍 <strong>'+state.kotaAktif+'</strong> &middot; 📅 '+formatTanggalDDMMYYYY(state.tanggalTerpilih)+' &middot; ⏰ '+slot.jam_mulai+' - '+slot.jam_selesai;
+    state.durasiDasar = menitAntara(slot.jam_mulai, slot.jam_selesai) || 60;
+    state.durasiTotal = state.durasiDasar;
+    updateInfoSlot();
 
     var sel = document.getElementById('fPaket');
     if(state.paketList && state.paketList.length){
@@ -1122,7 +1232,10 @@
     document.getElementById('errorBox').style.display='none';
     document.getElementById('formOverlay').style.display='flex';
 
-    loadAddon(state.kotaAktif).then(function(){ renderAddon(); });
+    loadAddon(state.kotaAktif).then(function(){
+      renderAddon();
+    });
+
     setTimeout(updateHargaPreview, 100);
   }
 
@@ -1150,13 +1263,22 @@
       errorBox.innerText='⚠️ Semua wajib diisi.'; errorBox.style.display='block'; return;
     }
 
+    // Hitung total & add-on list (multi qty)
     var totalAddon = 0;
     var addonListArr = [];
     state.addonList.forEach(function(a){
       var qty = state.addonQty[a.kode] || 0;
       if (qty > 0) {
         totalAddon += Number(a.harga) * qty;
-        addonListArr.push({ kode: a.kode, nama: a.nama, harga: a.harga, qty: qty, subtotal: Number(a.harga) * qty, durasi_tambahan_menit: a.durasi_tambahan_menit, total_durasi_tambahan: a.durasi_tambahan_menit * qty });
+        addonListArr.push({
+          kode: a.kode,
+          nama: a.nama,
+          harga: a.harga,
+          qty: qty,
+          subtotal: Number(a.harga) * qty,
+          durasi_tambahan_menit: a.durasi_tambahan_menit,
+          total_durasi_tambahan: a.durasi_tambahan_menit * qty
+        });
       }
     });
 
@@ -1166,7 +1288,7 @@
     btn.disabled = true; btn.classList.add('btn-loading');
     showLoading('Membuat Booking...'); errorBox.style.display='none';
 
-    var payload = {
+    supabase.rpc('buat_booking',{
       p_kota: state.kotaAktif,
       p_tanggal: state.tanggalTerpilih,
       p_jam_mulai: state.slotTerpilih.jam_mulai,
@@ -1182,25 +1304,27 @@
       p_addon_list: addonListArr,
       p_total_addon: totalAddon,
       p_durasi_total_menit: durasiTotal
-    };
-
-    fetch(API_URL + '/booking', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    })
-    .then(function(res){ return res.json(); })
-    .then(function(data){
+    }).then(function(res){
       hideLoading(); btn.disabled=false; btn.classList.remove('btn-loading');
-      
-      if(data.error){ errorBox.innerText='❌ '+data.error; errorBox.style.display='block'; return; }
-      
+      if(res.error){
+        var slotPenuh = /penuh|bentrok|tidak valid|melewati/i.test(res.error.message || '');
+        errorBox.innerText = '❌ ' + (slotPenuh
+          ? 'Jam ini baru saja terisi atau durasinya tidak muat. Tutup form lalu pilih jam lain.'
+          : res.error.message);
+        errorBox.style.display='block';
+        if(slotPenuh){
+          delete CACHE.slot[state.kotaAktif+'|'+state.tanggalTerpilih];
+          delete CACHE.kalenderBulan[state.kotaAktif+'|'+state.tanggalTerpilih.substring(0,7)];
+          pilihTanggal(state.tanggalTerpilih);
+        }
+        return;
+      }
+      var data = res.data;
       data.nama_client=nama; data.kampus=kampus; data.lokasi=lokasi;
       data.wa=wa; data.ig=ig; data.email=email;
       data.total_addon = totalAddon;
       data.addon_list = addonListArr;
-      data.durasi_total_menit = durasiTotal;
-      
+      if(data.durasi_total_menit == null) data.durasi_total_menit = durasiTotal;
       tutupForm(); tampilkanInvoice(data);
 
       delete CACHE.slot[state.kotaAktif+'|'+state.tanggalTerpilih];
@@ -1220,6 +1344,7 @@
     document.getElementById('invExpiry').innerText = '⏳ Berlaku '+(data.expired_in||'24 jam');
     document.getElementById('invTanggal').innerText = formatTanggalDDMMYYYY(data.tanggal);
     document.getElementById('invJam').innerText = (data.jam_mulai||'')+' - '+(data.jam_selesai||'');
+    document.getElementById('invDurasi').innerText = teksDurasi(data);
     document.getElementById('invKota').innerText = data.kota || '-';
     document.getElementById('invPaket').innerText = data.paket || '-';
     document.getElementById('invNama').innerText = data.nama_client || '-';
@@ -1239,7 +1364,9 @@
       addonList.forEach(function(a){
         var qty = a.qty || 1;
         var subtotal = a.subtotal || a.harga;
-        addonText += '  • ' + a.nama + ' ×' + qty + ' — Rp' + Number(subtotal).toLocaleString('id-ID') + '\n';
+        var durTambahan = Number(a.total_durasi_tambahan) || 0;
+        addonText += '  • ' + a.nama + ' ×' + qty + ' — Rp' + Number(subtotal).toLocaleString('id-ID') +
+          (durTambahan > 0 ? ' (+' + durTambahan + ' menit)' : '') + '\n';
       });
     }
 
@@ -1254,6 +1381,7 @@
       'Email        : '+(data.email||'-')+'\n'+
       '📅 Tanggal    : '+formatTanggalDDMMYYYY(data.tanggal)+'\n'+
       '⏰ Jam        : '+(data.jam_mulai||'')+' - '+(data.jam_selesai||'')+'\n'+
+      '⏱️ Durasi     : '+teksDurasi(data)+'\n'+
       '📍 Kota       : '+(data.kota||'-')+'\n'+
       '📦 Paket      : '+(data.paket||'-')+'\n'+
       addonText+
@@ -1267,14 +1395,20 @@
       loadAdminWa().then(function () {
         var waBaru = ADMIN_WA_PER_KOTA[data.kota] || ADMIN_WA_DEFAULT;
         if (waBaru) {
-          var urlBaru = 'https://api.whatsapp.com/send/?phone=' + waBaru + '&text=' + encodeURIComponent(pesan) + '&type=phone_number&app_absent=0';
+          var urlBaru = 'https://api.whatsapp.com/send/?phone=' + waBaru +
+            '&text=' + encodeURIComponent(pesan) +
+            '&type=phone_number&app_absent=0';
           btnWa.href = urlBaru;
         } else {
-          btnWa.href = '#'; btnWa.innerText = '⚠️ Nomor WA Admin belum diatur'; btnWa.style.background = '#9CA3AF';
+          btnWa.href = '#';
+          btnWa.innerText = '⚠️ Nomor WA Admin belum diatur';
+          btnWa.style.background = '#9CA3AF';
         }
       });
     } else {
-      var waUrl = 'https://api.whatsapp.com/send/?phone=' + adminWa + '&text=' + encodeURIComponent(pesan) + '&type=phone_number&app_absent=0';
+      var waUrl = 'https://api.whatsapp.com/send/?phone=' + adminWa +
+        '&text=' + encodeURIComponent(pesan) +
+        '&type=phone_number&app_absent=0';
       btnWa.href = waUrl;
     }
 
@@ -1294,7 +1428,8 @@
     if(e.target===b || b.contains(e.target)){
       e.preventDefault();
       if (!b.href || b.href === '#' || b.href.indexOf('api.whatsapp.com') === -1) {
-        showToast('⚠️ Nomor WA Admin belum diatur. Hubungi developer.', 3000); return;
+        showToast('⚠️ Nomor WA Admin belum diatur. Hubungi developer.', 3000);
+        return;
       }
       trackEvent('klik_wa_booking',{kota:b.dataset.kota||'', booking_id:b.dataset.bookingId||''});
       b.disabled = true; showLoading('Mengarahkan ke WhatsApp...');
@@ -1306,10 +1441,14 @@
   var pilihanOv = document.getElementById('pilihanOverlay');
   if(pilihanOv){
     pilihanOv.addEventListener('click', function(e){
-      if(e.target === this){ pilihanOv.classList.remove('active'); kotaMenunggu = null; }
+      if(e.target === this){
+        pilihanOv.classList.remove('active');
+        kotaMenunggu = null;
+      }
     });
   }
 
+  // ---------- EXPOSE ----------
   window.pilihKota = pilihKota;
   window.pilihKotaLanjut = pilihKotaLanjut;
   window.pilihTanya = pilihTanya;
