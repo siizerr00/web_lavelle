@@ -809,6 +809,17 @@
   // ============================================================
   // HITUNG DURASI TOTAL (multi)
   // ============================================================
+  // Urutan tampil paket di dropdown (nama di luar daftar ini tampil di bawah, sesuai urutan asli)
+  var URUTAN_PAKET = ['Personal Package #1','Personal Package #2','Graduation Couple','Graduation Group'];
+  function urutkanPaket(list){
+    function peringkat(p){
+      var i = URUTAN_PAKET.map(function(n){ return n.toLowerCase(); })
+                          .indexOf(String(p.nama_paket || '').trim().toLowerCase());
+      return i === -1 ? 99 : i;
+    }
+    return list.slice().sort(function(a, b){ return peringkat(a) - peringkat(b); });
+  }
+
   function menitDariJam(j){
     var p = String(j || '0:0').split(':');
     return parseInt(p[0],10) * 60 + parseInt(p[1],10);
@@ -1245,7 +1256,7 @@
 
     var sel = document.getElementById('fPaket');
     if(state.paketList && state.paketList.length){
-      sel.innerHTML = state.paketList.map(function(p){
+      sel.innerHTML = urutkanPaket(state.paketList).map(function(p){
         var dur = Number(p.durasi_menit) || 60;
         return '<option value="'+p.nama_paket+'" data-harga="'+p.harga+'" data-durasi="'+dur+'">'+p.nama_paket+' — Rp'+Number(p.harga).toLocaleString('id-ID')+' · '+dur+' menit</option>';
       }).join('');
