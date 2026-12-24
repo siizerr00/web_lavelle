@@ -441,7 +441,8 @@
     </div>
     <div class="field">
       <label>📦 Pilih Paket *</label>
-      <select id="fPaket" onchange="updateHargaPreview()"></select>
+      <select id="fPaket" onchange="gantiPaket()"></select>
+      <div class="addon-warning" id="paketWarning"></div>
     </div>
 
     <div class="addon-section" id="addonSection" style="display:none;">
@@ -607,8 +608,7 @@
     slotTerpilih:null, paketList:[], addonList:[], allData:null, isLoading:false,
     addonQty: {},
     addonTerpilih: [],
-    durasiTotal: 60,
-    durasiDasar: 60
+    durasiTotal: 60
   };
 
   var kotaMenunggu = null;
@@ -631,7 +631,7 @@
     return 'Rp ' + Number(angka || 0).toLocaleString('id-ID');
   }
 
-  function isCacheValid(ts){ return Date.now() - ts < 20000; } // 20 detik
+  function isCacheValid(ts){ return new Date().toDateString() === new Date(ts).toDateString(); }
   function formatDate(d){
     return d.getFullYear() + '-' +
       String(d.getMonth()+1).padStart(2,'0') + '-' +
@@ -732,7 +732,7 @@
 
     // Kalau nambah qty add-on durasi, cek dulu
     if (delta > 0 && addon.durasi_tambahan_menit > 0) {
-      var totalTambahanBaru = 0;
+      var totalTambahanBaru = Math.max(0, durasiPaketTerpilih() - slotMenit());
       state.addonList.forEach(function(a){
         var q = (a.kode === kode) ? newQty : (state.addonQty[a.kode] || 0);
         if (a.durasi_tambahan_menit > 0) totalTambahanBaru += a.durasi_tambahan_menit * q;
@@ -809,8 +809,62 @@
   // ============================================================
   // HITUNG DURASI TOTAL (multi)
   // ============================================================
+  function menitDariJam(j){
+    var p = String(j || '0:0').split(':');
+    return parseInt(p[0],10) * 60 + parseInt(p[1],10);
+  }
+
+  // Lama slot dari daftar jam (biasanya 60 menit)
+  function slotMenit(){
+    if (!state.slotTerpilih) return 60;
+    var d = menitDariJam(state.slotTerpilih.jam_selesai) - menitDariJam(state.slotTerpilih.jam_mulai);
+    return d > 0 ? d : 60;
+  }
+
+  // Durasi dasar paket yang sedang dipilih (kolom pricelist.durasi_menit, default 60)
+  function durasiPaketTerpilih(){
+    var sel = document.getElementById('fPaket');
+    var opt = sel && sel.selectedOptions && sel.selectedOptions[0];
+    return (opt && Number(opt.dataset.durasi)) || 60;
+  }
+
+  function durasiAddonTerpilih(){
+    var t = 0;
+    state.addonList.forEach(function(a){
+      if (a.durasi_tambahan_menit > 0) t += a.durasi_tambahan_menit * (state.addonQty[a.kode] || 0);
+    });
+    return t;
+  }
+
+  // Ganti paket: cek dulu apakah jam setelah slot masih kosong untuk durasi barunya
+  function gantiPaket(){
+    var sel = document.getElementById('fPaket');
+    var warning = document.getElementById('paketWarning');
+    var extra = durasiPaketTerpilih() - slotMenit() + durasiAddonTerpilih();
+    if (warning) warning.classList.remove('show');
+
+    if (extra <= 0) {
+      state.paketSebelumnya = sel.value;
+      updateHargaPreview();
+      return;
+    }
+    cekAddonDurasiTotal(extra, function(ok, alasan){
+      if (!ok) {
+        if (state.paketSebelumnya) sel.value = state.paketSebelumnya;
+        if (warning) {
+          warning.innerText = '⚠️ Paket ini butuh ' + (extra + slotMenit() - durasiAddonTerpilih()) + ' menit. ' + alasan;
+          warning.classList.add('show');
+          setTimeout(function(){ warning.classList.remove('show'); }, 6000);
+        }
+      } else {
+        state.paketSebelumnya = sel.value;
+      }
+      updateHargaPreview();
+    });
+  }
+
   function hitungDurasiTotal() {
-    var total = state.durasiDasar || 60;
+    var total = durasiPaketTerpilih();
     state.addonList.forEach(function(a){
       if (a.durasi_tambahan_menit > 0) {
         var qty = state.addonQty[a.kode] || 0;
@@ -871,12 +925,13 @@
       var durasi = hitungDurasiTotal();
       var jamMulai = state.slotTerpilih ? state.slotTerpilih.jam_mulai : '-';
       var jamSelesai = hitungJamSelesai(jamMulai, durasi);
-      var tambahanMenit = durasi - (state.durasiDasar || 0);
-      elDurasi.innerText = '⏱️ Durasi sesi: ' + durasi + ' menit (' + jamMulai + ' - ' + jamSelesai + ')' +
-        (tambahanMenit > 0 ? ' · termasuk tambahan ' + tambahanMenit + ' menit' : '');
+      var infoEl = document.getElementById('infoSlot');
+      if (infoEl && state.slotTerpilih) {
+        infoEl.innerHTML = '📍 <strong>'+state.kotaAktif+'</strong> &middot; 📅 '+formatTanggalDDMMYYYY(state.tanggalTerpilih)+' &middot; ⏰ '+jamMulai+' - '+jamSelesai;
+      }
+      elDurasi.innerText = '⏱️ Durasi sesi: ' + durasi + ' menit (' + jamMulai + ' - ' + jamSelesai + ')';
       elDurasi.style.display = 'block';
     }
-    updateInfoSlot();
 
     preview.classList.add('updating');
     setTimeout(function () { preview.classList.remove('updating'); }, 400);
@@ -899,40 +954,6 @@
     var hBaru = Math.floor(totalMenit / 60) % 24;
     var mBaru = totalMenit % 60;
     return String(hBaru).padStart(2, '0') + ':' + String(mBaru).padStart(2, '0');
-  }
-
-  function menitAntara(a, b) {
-    var pa = String(a || '').split(':'), pb = String(b || '').split(':');
-    var d = (parseInt(pb[0], 10) * 60 + parseInt(pb[1], 10)) - (parseInt(pa[0], 10) * 60 + parseInt(pa[1], 10));
-    return d > 0 ? d : 0;
-  }
-
-  // Header form: jam selesai mengikuti akumulasi durasi tambahan
-  function updateInfoSlot() {
-    var slot = state.slotTerpilih;
-    var el = document.getElementById('infoSlot');
-    if (!slot || !el) return;
-    var durasi = hitungDurasiTotal();
-    var jamSelesai = hitungJamSelesai(slot.jam_mulai, durasi);
-    var tambahan = durasi - (state.durasiDasar || 0);
-    el.innerHTML =
-      '📍 <strong>'+state.kotaAktif+'</strong> &middot; 📅 '+formatTanggalDDMMYYYY(state.tanggalTerpilih)+
-      ' &middot; ⏰ '+slot.jam_mulai+' - '+jamSelesai+(tambahan > 0 ? ' (+'+tambahan+' menit)' : '');
-  }
-
-  // Teks durasi untuk invoice & WhatsApp
-  function teksDurasi(data) {
-    var total = Number(data.durasi_total_menit) || 0;
-    if (!total) return '-';
-    var tambahan = Number(data.durasi_tambahan_menit);
-    if (isNaN(tambahan)) {
-      tambahan = (data.addon_list || []).reduce(function (sum, a) {
-        return sum + (Number(a.total_durasi_tambahan) || 0);
-      }, 0);
-    }
-    var t = total + ' menit';
-    if (tambahan > 0) t += ' (sesi ' + (total - tambahan) + ' + tambahan ' + tambahan + ' menit)';
-    return t;
   }
 
   // ---------- RENDER REGION ----------
@@ -1217,16 +1238,23 @@
     state.slotTerpilih = slot;
     state.addonQty = {};
     state.addonTerpilih = [];
-    state.durasiDasar = menitAntara(slot.jam_mulai, slot.jam_selesai) || 60;
-    state.durasiTotal = state.durasiDasar;
-    updateInfoSlot();
+    state.durasiTotal = 60;
+
+    document.getElementById('infoSlot').innerHTML =
+      '📍 <strong>'+state.kotaAktif+'</strong> &middot; 📅 '+formatTanggalDDMMYYYY(state.tanggalTerpilih)+' &middot; ⏰ '+slot.jam_mulai+' - '+slot.jam_selesai;
 
     var sel = document.getElementById('fPaket');
     if(state.paketList && state.paketList.length){
       sel.innerHTML = state.paketList.map(function(p){
-        return '<option value="'+p.nama_paket+'" data-harga="'+p.harga+'">'+p.nama_paket+' — Rp'+Number(p.harga).toLocaleString('id-ID')+'</option>';
+        var dur = Number(p.durasi_menit) || 60;
+        return '<option value="'+p.nama_paket+'" data-harga="'+p.harga+'" data-durasi="'+dur+'">'+p.nama_paket+' — Rp'+Number(p.harga).toLocaleString('id-ID')+' · '+dur+' menit</option>';
       }).join('');
+      // Default: paket pertama yang muat di lama slot (paket lebih panjang dicek saat dipilih)
+      var muat = Array.prototype.find.call(sel.options, function(o){ return Number(o.dataset.durasi) <= slotMenit(); });
+      if (muat) sel.value = muat.value;
     } else sel.innerHTML = '<option value="">Paket belum tersedia</option>';
+    state.paketSebelumnya = sel.value;
+    var pw = document.getElementById('paketWarning'); if (pw) pw.classList.remove('show');
 
     ['fNama','fKampus','fLokasi','fWa','fIg','fEmail'].forEach(function(id){ document.getElementById(id).value=''; });
     document.getElementById('errorBox').style.display='none';
@@ -1306,25 +1334,13 @@
       p_durasi_total_menit: durasiTotal
     }).then(function(res){
       hideLoading(); btn.disabled=false; btn.classList.remove('btn-loading');
-      if(res.error){
-        var slotPenuh = /penuh|bentrok|tidak valid|melewati/i.test(res.error.message || '');
-        errorBox.innerText = '❌ ' + (slotPenuh
-          ? 'Jam ini baru saja terisi atau durasinya tidak muat. Tutup form lalu pilih jam lain.'
-          : res.error.message);
-        errorBox.style.display='block';
-        if(slotPenuh){
-          delete CACHE.slot[state.kotaAktif+'|'+state.tanggalTerpilih];
-          delete CACHE.kalenderBulan[state.kotaAktif+'|'+state.tanggalTerpilih.substring(0,7)];
-          pilihTanggal(state.tanggalTerpilih);
-        }
-        return;
-      }
+      if(res.error){ errorBox.innerText='❌ '+res.error.message; errorBox.style.display='block'; return; }
       var data = res.data;
       data.nama_client=nama; data.kampus=kampus; data.lokasi=lokasi;
       data.wa=wa; data.ig=ig; data.email=email;
       data.total_addon = totalAddon;
       data.addon_list = addonListArr;
-      if(data.durasi_total_menit == null) data.durasi_total_menit = durasiTotal;
+      if(!data.durasi_total_menit) data.durasi_total_menit = durasiTotal;
       tutupForm(); tampilkanInvoice(data);
 
       delete CACHE.slot[state.kotaAktif+'|'+state.tanggalTerpilih];
@@ -1344,9 +1360,9 @@
     document.getElementById('invExpiry').innerText = '⏳ Berlaku '+(data.expired_in||'24 jam');
     document.getElementById('invTanggal').innerText = formatTanggalDDMMYYYY(data.tanggal);
     document.getElementById('invJam').innerText = (data.jam_mulai||'')+' - '+(data.jam_selesai||'');
-    document.getElementById('invDurasi').innerText = teksDurasi(data);
     document.getElementById('invKota').innerText = data.kota || '-';
     document.getElementById('invPaket').innerText = data.paket || '-';
+    document.getElementById('invDurasi').innerText = (data.durasi_total_menit || 60) + ' menit';
     document.getElementById('invNama').innerText = data.nama_client || '-';
     document.getElementById('invKampus').innerText = data.kampus || '-';
     document.getElementById('invLokasi').innerText = data.lokasi || '-';
@@ -1364,9 +1380,7 @@
       addonList.forEach(function(a){
         var qty = a.qty || 1;
         var subtotal = a.subtotal || a.harga;
-        var durTambahan = Number(a.total_durasi_tambahan) || 0;
-        addonText += '  • ' + a.nama + ' ×' + qty + ' — Rp' + Number(subtotal).toLocaleString('id-ID') +
-          (durTambahan > 0 ? ' (+' + durTambahan + ' menit)' : '') + '\n';
+        addonText += '  • ' + a.nama + ' ×' + qty + ' — Rp' + Number(subtotal).toLocaleString('id-ID') + '\n';
       });
     }
 
@@ -1381,7 +1395,7 @@
       'Email        : '+(data.email||'-')+'\n'+
       '📅 Tanggal    : '+formatTanggalDDMMYYYY(data.tanggal)+'\n'+
       '⏰ Jam        : '+(data.jam_mulai||'')+' - '+(data.jam_selesai||'')+'\n'+
-      '⏱️ Durasi     : '+teksDurasi(data)+'\n'+
+      '⏱️ Durasi     : '+(data.durasi_total_menit||60)+' menit\n'+
       '📍 Kota       : '+(data.kota||'-')+'\n'+
       '📦 Paket      : '+(data.paket||'-')+'\n'+
       addonText+
@@ -1462,6 +1476,7 @@
   window.kembaliKeHome = kembaliKeHome;
   window.updateHargaPreview = updateHargaPreview;
   window.changeAddonQty = changeAddonQty;
+  window.gantiPaket = gantiPaket;
 
   function init(){ renderRegions(); showToast('📷 Studio Lavelle - Pilih wilayah',2000); }
   if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',init,{once:true});
